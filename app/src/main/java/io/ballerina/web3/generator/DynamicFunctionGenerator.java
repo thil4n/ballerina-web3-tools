@@ -18,343 +18,106 @@
 
 package io.ballerina.web3.generator;
 
-import java.util.ArrayList;
-import java.util.List;
-
-import org.ballerinalang.formatter.core.FormatterException;
-
-import io.ballerina.compiler.syntax.tree.FunctionDefinitionNode;
-import io.ballerina.compiler.syntax.tree.Node;
-import io.ballerina.compiler.syntax.tree.NodeParser;
 import io.ballerina.web3.abi.AbiEntry;
 import io.ballerina.web3.abi.AbiInput;
 import io.ballerina.web3.abi.AbiOutput;
 import io.ballerina.web3.generator.utils.BallerinaUtils;
 import io.ballerina.web3.generator.utils.CodeGeneratorUtils;
 
-public class DynamicFunctionGenerator {
+import java.util.ArrayList;
+import java.util.HashSet;
+import java.util.List;
+import java.util.Set;
 
-        private static String convertAbiTypeToBallerina(String abiType) {
-                if (abiType.endsWith("[]")) {
-                        String baseType = abiType.substring(0, abiType.length() - 2);
-                        return convertAbiTypeToBallerina(baseType) + "[]";
-                }
+/**
+ * Generates a resource method for each function of the contract.
+ */
+class DynamicFunctionGenerator {
 
-                return switch (abiType) {
-                        // All unsigned integer types
-                        case "uint8", "uint16", "uint32", "uint64", "uint128", "uint256" -> "int";
-                        // All signed integer types
-                        case "int8", "int16", "int32", "int64", "int128", "int256" -> "int";
-                        case "bool" -> "boolean";
-                        case "address" -> "string";
-                        case "string" -> "string";
-                        // Fixed-size byte arrays (bytes1 through bytes32)
-                        case "bytes", "bytes1", "bytes2", "bytes3", "bytes4",
-                             "bytes5", "bytes6", "bytes7", "bytes8",
-                             "bytes9", "bytes10", "bytes11", "bytes12",
-                             "bytes13", "bytes14", "bytes15", "bytes16",
-                             "bytes17", "bytes18", "bytes19", "bytes20",
-                             "bytes21", "bytes22", "bytes23", "bytes24",
-                             "bytes25", "bytes26", "bytes27", "bytes28",
-                             "bytes29", "bytes30", "bytes31", "bytes32" -> "byte[]";
-                        default -> {
-                                if (abiType.startsWith("uint") || abiType.startsWith("int")) {
-                                        yield "int";
-                                }
-                                yield "json"; // Fallback for complex/unknown types
-                        }
-                };
+    private final TypeMapper typeMapper;
+
+    DynamicFunctionGenerator(TypeMapper typeMapper) {
+        this.typeMapper = typeMapper;
+    }
+
+    String generate(List<AbiEntry> functions) {
+        // Ballerina has no overloading. The first overload keeps the name and the others get a number.
+        Set<String> usedNames = new HashSet<>();
+        functions.forEach(function -> usedNames.add(BallerinaUtils.sanitizeName(function.getName(), "_")));
+        Set<String> firstOverloads = new HashSet<>();
+
+        StringBuilder source = new StringBuilder();
+        for (AbiEntry function : functions) {
+            String name = BallerinaUtils.sanitizeName(function.getName(), "_");
+            if (!firstOverloads.add(name)) {
+                name = BallerinaUtils.makeUnique(name, usedNames);
+            }
+            source.append(generateFunction(function, name)).append("\n");
+        }
+        return source.toString();
+    }
+
+    private String generateFunction(AbiEntry function, String name) {
+        List<AbiInput> inputs = function.getInputs();
+        List<String> names = TypeMapper.toFieldNames(inputs, "param");
+        List<String> parameters = new ArrayList<>();
+        List<String> arguments = new ArrayList<>();
+        StringBuilder docs = new StringBuilder("# %s %s.%n#%n"
+                .formatted(function.isReadOnly() ? "Calls" : "Sends a transaction to", function.getSignature()));
+
+        for (int i = 0; i < inputs.size(); i++) {
+            String identifier = BallerinaUtils.toIdentifier(names.get(i));
+            parameters.add(typeMapper.toInputType(inputs.get(i)) + " " + identifier);
+            arguments.add(identifier);
+            docs.append("# + %s - Solidity type: %s%n".formatted(identifier, inputs.get(i).getCanonicalType()));
         }
 
-        private static String generateBallerinaReturnType(List<AbiOutput> outputs, String functionName,
-                        String stateMutability) {
-                boolean isReadOnly = "view".equals(stateMutability) || "pure".equals(stateMutability);
-
-                if (!isReadOnly) {
-                        // State-mutating functions return the transaction hash
-                        return "string|error";
-                }
-
-                if (outputs.isEmpty()) {
-                        return "error?";
-                }
-
-                // If there's only one output, return its native type
-                if (outputs.size() == 1) {
-                        return convertAbiTypeToBallerina(outputs.get(0).getType()) + "|error?";
-                }
-
-                // If multiple outputs, generate an inline record type
-                StringBuilder recordType = new StringBuilder("record {| ");
-
-                for (int i = 0; i < outputs.size(); i++) {
-                        AbiOutput output = outputs.get(i);
-                        recordType.append(convertAbiTypeToBallerina(output.getType()))
-                                        .append(" ")
-                                        .append(output.getName().isEmpty() ? "value" + i
-                                                        : output.getName())
-                                        .append("; ");
-                }
-
-                recordType.append("|}|error?");
-                return recordType.toString();
+        String call = "\"0x%s\", %s, [%s]".formatted(CodeGeneratorUtils.generateFunctionSelector(function),
+                TypeMapper.toDescriptors(inputs, "param"), String.join(", ", arguments));
+        String returnType;
+        String body;
+        if (function.isReadOnly()) {
+            returnType = toReturnType(function.getOutputs());
+            body = generateReadBody(function.getOutputs(), call);
+            docs.append("# + return - %s%n".formatted(function.getOutputs().isEmpty() ? "An error if the call fails"
+                    : "The result or an error"));
+        } else {
+            String options = BallerinaUtils.makeUnique("options", new HashSet<>(names));
+            parameters.add("TransactionOptions " + options + " = {}");
+            returnType = "string|error";
+            body = "return self.send(%s, %s);".formatted(call, options);
+            docs.append("# + %s - Transaction settings%s%n".formatted(options,
+                    function.isPayable() ? ", including the amount of Wei to send" : ""));
+            docs.append("# + return - The transaction hash or an error%n".formatted());
         }
 
-        private static String generateResourceFunctionSignature(List<AbiInput> inputs, List<AbiOutput> outputs,
-                        String methodName, String stateMutability) {
-                StringBuilder data = new StringBuilder();
+        return "%sisolated resource function post %s(%s) returns %s {%n%s%n}%n".formatted(docs,
+                BallerinaUtils.toIdentifier(name), String.join(", ", parameters), returnType, body);
+    }
 
-                // Define the function signature
-                data.append("resource isolated function post ").append(methodName).append("(");
-
-                // Add function parameters
-                if (!inputs.isEmpty()) {
-                        for (int i = 0; i < inputs.size(); i++) {
-                                AbiInput input = inputs.get(i);
-
-                                String sanitizedInputName = BallerinaUtils.sanitizeParameterName(input.getName(), i);
-
-                                data.append(convertAbiTypeToBallerina(input.getType())).append(" ")
-                                                .append(sanitizedInputName);
-
-                                if (i < inputs.size() - 1) {
-                                        data.append(", "); // Add comma separator
-                                }
-                        }
-                }
-
-                data.append(") returns ");
-
-                String returnType = generateBallerinaReturnType(outputs, methodName, stateMutability);
-                data.append(returnType);
-                return data.toString();
+    private String toReturnType(List<AbiOutput> outputs) {
+        if (outputs.isEmpty()) {
+            return "error?";
         }
-
-        private static String generateDecodingLogic(List<AbiOutput> outputs) {
-                if (outputs.size() == 1) {
-                        return generateSingleOutputDecoding(outputs.get(0).getType());
-                }
-
-                // For multiple outputs, decode each 32-byte slot
-                StringBuilder logic = new StringBuilder();
-                logic.append("string rawHex = response.result.startsWith(\"0x\") ? response.result.substring(2) : response.result;\n");
-
-                for (int i = 0; i < outputs.size(); i++) {
-                        AbiOutput output = outputs.get(i);
-                        String slotVar = "slot" + i;
-                        int offset = i * 64;
-                        logic.append("string ").append(slotVar).append(" = rawHex.substring(")
-                                        .append(offset).append(", ").append(offset + 64).append(");\n");
-
-                        String fieldName = output.getName().isEmpty() ? "value" + i : output.getName();
-                        String decodeExpr = generateSlotDecoding(output.getType(), slotVar);
-                        logic.append(convertAbiTypeToBallerina(output.getType())).append(" ").append(fieldName)
-                                        .append(" = ").append(decodeExpr).append(";\n");
-                }
-
-                // Build the return record
-                logic.append("return {");
-                for (int i = 0; i < outputs.size(); i++) {
-                        AbiOutput output = outputs.get(i);
-                        String fieldName = output.getName().isEmpty() ? "value" + i : output.getName();
-                        if (i > 0) {
-                                logic.append(", ");
-                        }
-                        logic.append(fieldName);
-                }
-                logic.append("};\n");
-
-                // Remove the trailing "return result;" that the caller appends
-                return logic.toString();
+        if (outputs.size() == 1) {
+            return typeMapper.toOutputType(outputs.get(0)) + "|error";
         }
-
-        private static String generateSlotDecoding(String type, String slotVar) {
-                if (type.equals("bool")) {
-                        return slotVar + ".endsWith(\"1\")";
-                } else if (type.equals("address")) {
-                        return "\"0x\" + " + slotVar + ".substring(24)";
-                } else if (type.equals("string") || type.equals("bytes")) {
-                        return slotVar; // Dynamic types need offset-based decoding (simplified)
-                } else if (type.startsWith("uint") || type.startsWith("int")) {
-                        return "check hexToDecimal(" + slotVar + ")";
-                } else if (type.startsWith("bytes")) {
-                        return slotVar + ".toBytes()";
-                }
-                return slotVar;
+        List<String> names = TypeMapper.toFieldNames(outputs, "value");
+        StringBuilder recordType = new StringBuilder("record {|");
+        for (int i = 0; i < outputs.size(); i++) {
+            recordType.append(typeMapper.toOutputType(outputs.get(i))).append(" ")
+                    .append(BallerinaUtils.toIdentifier(names.get(i))).append("; ");
         }
+        return recordType.append("|}|error").toString();
+    }
 
-        private static String generateSingleOutputDecoding(String outputType) {
-                return switch (outputType) {
-                        case "uint256", "uint128", "uint64", "uint32", "uint16", "uint8",
-                             "int256", "int128", "int64", "int32", "int16", "int8" ->
-                                """
-                                string rawHex = response.result.startsWith("0x") ? response.result.substring(2) : response.result;
-                                int result = check hexToDecimal(rawHex);
-                                """;
-                        case "bool" ->
-                                "boolean result = response.result.endsWith(\"1\");\n";
-                        case "address" ->
-                                """
-                                string rawHex = response.result.startsWith("0x") ? response.result.substring(2) : response.result;
-                                string result = "0x" + rawHex.substring(24);
-                                """;
-                        case "string" ->
-                                """
-                                string rawHex = response.result.startsWith("0x") ? response.result.substring(2) : response.result;
-                                string result = rawHex;
-                                """;
-                        default -> {
-                                if (outputType.startsWith("uint") || outputType.startsWith("int")) {
-                                        yield """
-                                        string rawHex = response.result.startsWith("0x") ? response.result.substring(2) : response.result;
-                                        int result = check hexToDecimal(rawHex);
-                                        """;
-                                } else if (outputType.startsWith("bytes")) {
-                                        yield """
-                                        string rawHex = response.result.startsWith("0x") ? response.result.substring(2) : response.result;
-                                        byte[] result = rawHex.toBytes();
-                                        """;
-                                }
-                                yield "json result = response.result;\n";
-                        }
-                };
-        }
-
-        private static String generateParameterList(List<AbiInput> inputs) {
-                StringBuilder data = new StringBuilder();
-
-                for (int i = 0; i < inputs.size(); i++) {
-
-                        AbiInput input = inputs.get(i);
-                        String sanitizedInputName = BallerinaUtils.sanitizeParameterName(input.getName(), i);
-
-                        data.append(sanitizedInputName);
-
-                        if (i < inputs.size() - 1) {
-                                data.append(", "); // Add comma separator
-                        }
-                }
-
-                return data.toString();
-        }
-
-        private static String generateResourceFunctionBody(List<AbiInput> inputs, List<AbiOutput> outputs,
-                        String functionSelector, String stateMutability) {
-
-                String parameterList = generateParameterList(inputs);
-                boolean isReadOnly = "view".equals(stateMutability) || "pure".equals(stateMutability);
-                boolean isPayable = "payable".equals(stateMutability);
-
-                StringBuilder result = new StringBuilder();
-
-                result.append("""
-                                // Encode function parameters
-                                string encodedParameters = encodeParameters([%s]);
-                                string callData =  "0x" + "%s" + encodedParameters;
-
-                                """.formatted(parameterList, functionSelector));
-
-                if (isReadOnly) {
-                        // View/pure functions use eth_call
-                        result.append("""
-                                // Generate the JSON-RPC request body (read-only call)
-                                json requestBody = {
-                                    "jsonrpc": "2.0",
-                                    "method": "eth_call",
-                                    "params": [
-                                        {"to": self.address, "data": callData},
-                                        "latest"
-                                    ],
-                                    "id": 1
-                                };
-
-                                // Send the request and get response
-                                record {string result;} response = check self.rpcClient->post("/", requestBody);
-
-                                """);
-                } else {
-                        // State-mutating functions use eth_sendTransaction
-                        result.append("""
-                                // Generate the JSON-RPC request body (state-changing transaction)
-                                json txnParams = {
-                                    "from": self.sender,
-                                    "to": self.address,
-                                    "data": callData
-                                };
-                                """);
-
-                        if (isPayable) {
-                                result.append("""
-
-                                // Note: For payable functions, set the "value" field in txnParams before sending.
-                                """);
-                        }
-
-                        result.append("""
-
-                                json requestBody = {
-                                    "jsonrpc": "2.0",
-                                    "method": "eth_sendTransaction",
-                                    "params": [txnParams],
-                                    "id": 1
-                                };
-
-                                // Send the transaction and get the transaction hash
-                                record {string result;} response = check self.rpcClient->post("/", requestBody);
-
-                                """);
-                }
-
-                // Add decoding logic only if outputs are present
-                if (!outputs.isEmpty() && isReadOnly) {
-                        String decodingLogic = generateDecodingLogic(outputs);
-                        result.append(decodingLogic);
-                        // Multi-output decoding already includes its own return statement
-                        if (outputs.size() == 1) {
-                                result.append("return result;");
-                        }
-                } else if (!isReadOnly) {
-                        // State-mutating functions return the transaction hash
-                        result.append("string result = response.result;\n");
-                        result.append("return result;");
-                }
-
-                return result.toString();
-        }
-
-        private static FunctionDefinitionNode generateResourceFunction(AbiEntry abiEntry) {
-                List<AbiInput> inputs = abiEntry.getInputs() != null ? abiEntry.getInputs() : List.of();
-                List<AbiOutput> outputs = abiEntry.getOutputs() != null ? abiEntry.getOutputs() : List.of();
-                String stateMutability = abiEntry.getStateMutability() != null ? abiEntry.getStateMutability() : "";
-
-                String methodName = BallerinaUtils.sanitizeMethodName(abiEntry.getName());
-
-                String functionSelector = CodeGeneratorUtils.generateFunctionSelector(abiEntry);
-
-                // Generate function signature and body
-                String functionSignature = generateResourceFunctionSignature(inputs, outputs, methodName,
-                                stateMutability);
-                String functionBody = generateResourceFunctionBody(inputs, outputs, functionSelector, stateMutability);
-
-                // Ensure correct Ballerina syntax
-                return (FunctionDefinitionNode) NodeParser.parseObjectMember(
-                                String.format("""
-                                                %s {
-                                                    %s
-                                                }
-                                                """, functionSignature, functionBody));
-        }
-
-        public static List<Node> generate(List<AbiEntry> abiEntries) throws FormatterException {
-
-                List<Node> memberNodes = new ArrayList<>();
-
-                // Generate resource functions for each ABI entry
-                for (AbiEntry abiEntry : abiEntries) {
-                        FunctionDefinitionNode resourceMethod = generateResourceFunction(abiEntry);
-                        memberNodes.add(resourceMethod);
-                }
-
-                return memberNodes;
-        }
+    private String generateReadBody(List<AbiOutput> outputs, String call) {
+        String arguments = call + ", " + TypeMapper.toDescriptors(outputs, "value");
+        return switch (outputs.size()) {
+            case 0 -> "_ = check self.read(%s);".formatted(arguments);
+            case 1 -> "return (check self.read(%s)).get(\"%s\").cloneWithType();".formatted(arguments,
+                    TypeMapper.toFieldNames(outputs, "value").get(0));
+            default -> "return (check self.read(%s)).cloneWithType();".formatted(arguments);
+        };
+    }
 }

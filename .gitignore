@@ -46,3 +46,6 @@ build
 .VSCodeCounter
 
 linkedin.txt
+
+# Libraries copied by the build
+tool-web3/libs/

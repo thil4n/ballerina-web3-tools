@@ -1,0 +1,11 @@
+# Tests for the generated runtime (utils.bal and signer.bal). Gradle copies this package to the build directory,
+# generates a client in it and runs the tests.
+[package]
+org = "wso2"
+name = "web3_runtime_tests"
+version = "0.1.0"
+
+[[platform.java21.dependency]]
+groupId = "org.bouncycastle"
+artifactId = "bcprov-jdk18on"
+version = "1.85"

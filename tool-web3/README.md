@@ -1,5 +1,9 @@
-Prints "Hello, World!" with a hello function.
-[//]: # (above is the package summary)
+# Ballerina Web3 Tool
 
-# Package Overview
-Prints "Hello, World!" as the output to the command line using a hello function.
+Generates a type-safe Ballerina client from the ABI of an Ethereum smart contract.
+
+```bash
+bal web3 -a Token.json
+```
+
+Run `bal web3 --help` to see all the options.

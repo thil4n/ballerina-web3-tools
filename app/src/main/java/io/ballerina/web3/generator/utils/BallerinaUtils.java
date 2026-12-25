@@ -18,50 +18,45 @@
 
 package io.ballerina.web3.generator.utils;
 
+import io.ballerina.compiler.syntax.tree.SyntaxInfo;
+
 import java.util.Set;
 
+/**
+ * Converts Solidity names to Ballerina identifiers.
+ */
 public class BallerinaUtils {
-    // Reserved keywords in Ballerina that cannot be used as identifiers
-    private static final Set<String> RESERVED_KEYWORDS = Set.of(
-            "function", "int", "boolean", "string", "record", "resource", "isolated",
-            "error", "returns", "public", "private", "remote", "client", "self", "if", "else",
-            "while", "foreach", "continue", "break", "return", "import", "type", "map", "from");
 
-    /**
-     * Sanitizes the identifier to ensure is valid in Ballerina.
-     */
-    private static String sanitizeIdentifier(String identifier, String suffixIfKeyword) {
-        String sanitized = identifier.replaceAll("[^a-zA-Z0-9_]", "_");
-
-        if (sanitized.isEmpty()) {
-            sanitized = "_";
-        } else if (Character.isDigit(sanitized.charAt(0))) {
-            sanitized = "_" + sanitized;
-        }
-
-        if (RESERVED_KEYWORDS.contains(sanitized)) {
-            sanitized += suffixIfKeyword;
-        }
-
-        return sanitized;
+    private BallerinaUtils() {
     }
 
     /**
-     * Sanitizes the method name to ensure it is valid in Ballerina.
+     * Returns the name with the characters that Ballerina does not allow replaced, or the default for empty names.
      */
-    public static String sanitizeMethodName(String methodName) {
-        return sanitizeIdentifier(methodName, "_method");
+    public static String sanitizeName(String name, String defaultName) {
+        if (name == null || name.isEmpty()) {
+            return defaultName;
+        }
+        String sanitized = name.replaceAll("[^a-zA-Z0-9_]", "_");
+        return Character.isDigit(sanitized.charAt(0)) ? "_" + sanitized : sanitized;
     }
 
     /**
-     * Sanitizes the parameter name to ensure it is valid in Ballerina.
+     * Returns the name as it must be written in source code. Reserved words are quoted, for example {@code 'type}.
      */
-    public static String sanitizeParameterName(String parameterName, int index) {
+    public static String toIdentifier(String name) {
+        // A single underscore is not a valid identifier either.
+        return SyntaxInfo.isKeyword(name) || name.equals("_") ? "'" + name : name;
+    }
 
-        if (parameterName == null || parameterName.isEmpty()) {
-            return "param" + index;
+    /**
+     * Returns the name, with a number at the end if it is already used, and marks it as used.
+     */
+    public static String makeUnique(String name, Set<String> usedNames) {
+        String unique = name;
+        for (int i = 2; !usedNames.add(unique); i++) {
+            unique = name + i;
         }
-        return sanitizeIdentifier(parameterName, "_param");
-
+        return unique;
     }
 }

@@ -18,18 +18,40 @@
 
 package io.ballerina.web3.generator;
 
-import java.io.File;
-import java.util.List;
-
-import org.ballerinalang.formatter.core.FormatterException;
 import io.ballerina.web3.abi.AbiEntry;
 import io.ballerina.web3.generator.utils.FileUtils;
+import org.ballerinalang.formatter.core.FormatterException;
 
+import java.io.IOException;
+import java.nio.file.Path;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+
+/**
+ * Generates the client and the files it depends on.
+ */
 public class Generator {
-    public static void generate(List<AbiEntry> abiEntries, String outputDir) throws FormatterException {
-        String sourceCode = ClientGenerator.generate(abiEntries);
 
-        FileUtils.writeToFile(outputDir + File.separator + "main.bal", sourceCode);
-        FileUtils.copyResourceToOutput("utils.bal", outputDir);
+    private Generator() {
+    }
+
+    /**
+     * Generates the files.
+     *
+     * @param abiEntries           the ABI of the contract
+     * @param outputDir            directory to write the files to
+     * @param withSigner           whether to include a signer that uses a private key
+     * @param wideIntegersAsString whether to return integers that do not fit in an int as strings instead of decimals
+     */
+    public static void generate(List<AbiEntry> abiEntries, Path outputDir, boolean withSigner,
+            boolean wideIntegersAsString) throws IOException, FormatterException {
+        Map<String, String> files = new LinkedHashMap<>();
+        files.put("client.bal", ClientGenerator.generate(abiEntries, wideIntegersAsString));
+        files.put("utils.bal", FileUtils.readResource("utils.bal"));
+        if (withSigner) {
+            files.put("signer.bal", FileUtils.readResource("signer.bal"));
+        }
+        FileUtils.writeGeneratedFiles(outputDir, files);
     }
 }

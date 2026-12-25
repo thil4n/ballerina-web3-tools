@@ -16,133 +16,88 @@
  */
 
 plugins {
-    id "com.github.johnrengelman.shadow"
-    id 'application'  // ✅ Ensure this is included
-
+    id 'application'
 }
 
+// The Ballerina compiler and CLI libraries come from the installed Ballerina distribution, which also provides them
+// when the tool runs. Use -PballerinaHome=<path> to build with another distribution.
+def ballerinaHome = providers.gradleProperty('ballerinaHome').orElse(
+        providers.exec {
+            commandLine(System.getProperty('os.name').startsWith('Windows') ? ['cmd', '/c', 'bal', 'home'] : ['bal', 'home'])
+        }.standardOutput.asText.map { it.trim() }).get()
+def ballerinaLibs = fileTree("${ballerinaHome}/bre/lib") { include '*.jar' }
+
 configurations {
-    balTools
-    dist {
-        transitive true
-    }
+    // Libraries that are packaged with the tool
+    toolLibs { transitive = false }
 }
 
 dependencies {
-    // checkstyle project(':checkstyle')
-    // checkstyle "com.puppycrawl.tools:checkstyle:${project.checkstylePluginVersion}"
+    compileOnly ballerinaLibs
+    implementation "org.bouncycastle:bcprov-jdk18on:${bouncyCastleVersion}"
+    toolLibs "org.bouncycastle:bcprov-jdk18on:${bouncyCastleVersion}"
 
-    // Jackson for JSON Parsing
-    implementation "com.fasterxml.jackson.core:jackson-databind:2.15.0"
-
-    // Keccak 256
-    implementation "org.bouncycastle:bcprov-jdk15on:1.70"
-
-    // Picocli for CLI  
-    implementation("info.picocli:picocli:4.7.0")
-
-    // Ballerina dependencies
-    implementation "org.ballerinalang:ballerina-lang:${ballerinaLangVersion}"
-    implementation "org.ballerinalang:ballerina-parser:${ballerinaLangVersion}"
-    implementation "org.ballerinalang:ballerina-tools-api:${ballerinaLangVersion}"
-    implementation "org.ballerinalang:ballerina-cli:${ballerinaLangVersion}"
-    implementation "org.ballerinalang:formatter-core:${ballerinaLangVersion}"
-    implementation "commons-io:commons-io:${commonsIoVersion}"
-    implementation "org.json:json:${orgJsonVersion}"
-    implementation "commons-logging:commons-logging:${commonsLoggingVersion}"
+    testImplementation ballerinaLibs
     testImplementation "org.testng:testng:${testngVersion}"
 }
 
-
-application {
-    mainClass = "io.ballerina.web3.Main"
+java {
+    toolchain {
+        languageVersion = JavaLanguageVersion.of(21)
+    }
 }
 
+tasks.withType(JavaCompile).configureEach {
+    options.encoding = 'UTF-8'
+}
 
-// def excludePattern = '**/module-info.java'
-// tasks.withType(Checkstyle) {
-//     exclude excludePattern
-// }
+application {
+    mainClass = 'io.ballerina.web3.Main'
+}
 
-// checkstyle {
-//     toolVersion "${project.checkstylePluginVersion}"
-//     configFile rootProject.file("config/checkstyle/build/checkstyle.xml")
-//     configProperties = ["suppressionFile" : file("${rootDir}/config/checkstyle/build/suppressions.xml")]
-// }
+tasks.named('run') {
+    classpath += ballerinaLibs
+    // Resolve relative paths in --args from the root of the repository.
+    workingDir = rootDir
+}
 
-// checkstyleMain.dependsOn(":checkstyle:downloadCheckstyleRuleFiles")
-// checkstyleTest.dependsOn(":checkstyle:downloadCheckstyleRuleFiles")
+test {
+    useTestNG()
+    workingDir = rootDir
+}
 
-// def bDistribution = file("$project.buildDir/extracted-distribution/jballerina-tools-${ballerinaLangVersion}")
-// task jBallerinaPack {
-//     doLast {
-//         configurations.balTools.resolvedConfiguration.resolvedArtifacts.each { artifact ->
-//             copy {
-//                 from project.zipTree(artifact.getFile())
-//                 into new File(project.buildDir, "extracted-distribution/")
-//             }
-//         }
-//     }
-//     outputs.dir bDistribution
-// }
+// Generates a client and tests it, together with the generated utilities, using Ballerina.
+def ballerinaTestDir = layout.buildDirectory.dir('ballerina-test')
 
-// task unpackStdLibs() {
-//     doLast {
-//         configurations.ballerinaStdLibs.resolvedConfiguration.resolvedArtifacts.each { artifact ->
-//             copy {
-//                 from project.zipTree(artifact.getFile())
-//                 into new File("${project.buildDir}/extracted-distribution/" + artifact.name + "-zip")
-//             }
-//         }
-//     }
-// }
+tasks.register('prepareBallerinaTest', Sync) {
+    from 'src/test/ballerina'
+    into ballerinaTestDir
+    // Ballerina writes these. Keeping them avoids downloading the dependencies again.
+    preserve { include 'target/**', 'Dependencies.toml' }
+}
 
-// task copyStdlibs(type: Copy) {
-//     def ballerinaDist = "$project.buildDir/extracted-distribution/jballerina-tools-${ballerinaLangVersion}"
-//     into ballerinaDist
+tasks.register('generateTestClient', JavaExec) {
+    dependsOn 'prepareBallerinaTest'
+    classpath = sourceSets.main.runtimeClasspath + ballerinaLibs
+    mainClass = application.mainClass
+    args '-a', "${rootDir}/SimpleStorage.json", '-o', ballerinaTestDir.get().asFile, '--with-signer'
+}
 
-//     duplicatesStrategy = DuplicatesStrategy.EXCLUDE
-//     /* Standard Libraries */
-//     configurations.ballerinaStdLibs.resolvedConfiguration.resolvedArtifacts.each { artifact ->
-//         def artifactExtractedPath = "${project.buildDir}/extracted-distribution/" + artifact.name + "-zip"
-//         into("repo/bala") {
-//             from "${artifactExtractedPath}/bala/"
-//         }
-//         into("repo/cache") {
-//             from "${artifactExtractedPath}/cache"
-//         }
-//     }
-// }
+tasks.register('ballerinaTest', Exec) {
+    group = 'verification'
+    description = 'Tests the generated code.'
+    dependsOn 'generateTestClient'
+    workingDir ballerinaTestDir
+    commandLine(System.getProperty('os.name').startsWith('Windows') ? ['cmd', '/c', 'bal', 'test'] : ['bal', 'test'])
+}
 
-// shadowJar {
-//     configurations = [project.configurations.runtimeClasspath]
-//     dependencies {
-//         include(dependency("commons-logging:commons-logging:${commonsLoggingVersion}"))
-//         include(dependency("com.graphql-java:graphql-java:${graphqlJavaVersion}"))
-//         exclude('META-INF/*.SF')
-//         exclude('META-INF/*.DSA')
-//         exclude('META-INF/*.RSA')
-//     }
-// }
+check.dependsOn 'ballerinaTest'
 
-// task copyJar(type: Copy) {
-//     from "$project.buildDir/libs/graphql-code-generator-${version}.jar"
-//     into "$project.buildDir/extracted-distribution/jballerina-tools-${ballerinaLangVersion}/bre/lib"
-// }
+// Copies the libraries to the Ballerina tool package. The names have no version because BalTool.toml refers to them.
+tasks.register('copyToolLibs', Sync) {
+    from(jar) { rename { 'web3-cli.jar' } }
+    from(configurations.toolLibs) { rename { 'bcprov.jar' } }
+    into "${rootDir}/tool-web3/libs"
+}
 
-// compileJava {
-//     doFirst {
-//         options.compilerArgs = [
-//                 '--module-path', classpath.asPath,
-//         ]
-//         classpath = files()
-//     }
-// }
-
-// unpackStdLibs.dependsOn jBallerinaPack
-// copyStdlibs.dependsOn unpackStdLibs
-// shadowJar.dependsOn copyStdlibs
-// copyJar.dependsOn shadowJar
-// copyJar.dependsOn jar
-
-// build.dependsOn(copyJar)
+assemble.dependsOn 'copyToolLibs'

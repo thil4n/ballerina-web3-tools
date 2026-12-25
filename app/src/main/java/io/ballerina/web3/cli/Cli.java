@@ -15,29 +15,56 @@
  * specific language governing permissions and limitations
  * under the License.
  */
+
 package io.ballerina.web3.cli;
 
 import io.ballerina.cli.BLauncherCmd;
-import io.ballerina.web3.abi.AbiEntry;
+import io.ballerina.cli.launcher.LauncherUtils;
 import io.ballerina.web3.abi.AbiReader;
 import io.ballerina.web3.generator.Generator;
+import org.ballerinalang.formatter.core.FormatterException;
+import picocli.CommandLine;
 import picocli.CommandLine.Command;
 import picocli.CommandLine.Option;
 
-import java.nio.file.Files;
+import java.io.IOException;
 import java.nio.file.Path;
-import java.util.List;
 
-@Command(name = "web3", description = "Generates Ballerina connectors from Ethereum Smart Contract ABI.")
+/**
+ * The {@code bal web3} command.
+ */
+@Command(name = "web3", description = "Generates a Ballerina client from the ABI of an Ethereum smart contract.")
 public class Cli implements BLauncherCmd {
 
     private static final String CMD_NAME = "web3";
 
-    @Option(names = { "-a", "--abi" }, required = true, description = "Path to the ABI JSON file")
+    // Keep the version the same as bouncyCastleVersion in gradle.properties.
+    private static final String SIGNER_INSTRUCTIONS = """
+
+            LocalSigner needs Bouncy Castle. Add this to the Ballerina.toml of your package:
+
+            [[platform.java21.dependency]]
+            groupId = "org.bouncycastle"
+            artifactId = "bcprov-jdk18on"
+            version = "1.85"
+            """;
+
+    /**
+     * The Ballerina type of the integers that do not fit in an int.
+     */
+    enum WideIntegerType { decimal, string }
+
+    @Option(names = { "-a", "--abi" }, description = "Path to the ABI JSON file")
     private String abiPath;
 
     @Option(names = { "-o", "--output" }, description = "Output directory")
-    private String outputDir = "./generated/";
+    private Path outputDir = Path.of("generated");
+
+    @Option(names = { "--with-signer" }, description = "Generate a signer that uses a private key")
+    private boolean withSigner;
+
+    @Option(names = { "--wide-integers" }, description = "Type of the integers that do not fit in an int")
+    private WideIntegerType wideIntegers = WideIntegerType.decimal;
 
     @Option(names = { "-h", "--help" }, usageHelp = true, description = "Display help information")
     private boolean helpFlag;
@@ -45,44 +72,25 @@ public class Cli implements BLauncherCmd {
     @Override
     public void execute() {
         if (helpFlag) {
-            printUsage(new StringBuilder());
+            StringBuilder help = new StringBuilder();
+            printLongDesc(help);
+            System.out.println(help);
             return;
         }
-
         if (abiPath == null || abiPath.isBlank()) {
-            System.err.println("Error: ABI file path is required. Use -a <path/to/abi.json>");
-            return;
-        }
-
-        if (!isFileValid(abiPath)) {
-            System.err.println("Error: ABI file does not exist or is not a valid file: " + abiPath);
-            return;
-        }
-
-        if (!abiPath.endsWith(".json")) {
-            System.err.println("Error: ABI file must be a JSON file: " + abiPath);
-            return;
+            throw LauncherUtils.createUsageExceptionWithHelp("the ABI file is required: use -a <abi-file>");
         }
 
         try {
-            generateBallerinaConnector();
-            System.out.println("Ballerina connector generated successfully.");
-            System.out.println("  ABI File: " + abiPath);
-            System.out.println("  Output Directory: " + outputDir);
-        } catch (Exception e) {
-            System.err.println("Error generating Ballerina connector: " + e.getMessage());
+            Generator.generate(new AbiReader(abiPath).read(), outputDir, withSigner,
+                    wideIntegers == WideIntegerType.string);
+        } catch (IOException | FormatterException | IllegalArgumentException | IllegalStateException e) {
+            throw LauncherUtils.createLauncherException("failed to generate the client: " + e.getMessage());
         }
-    }
-
-    private void generateBallerinaConnector() throws Exception {
-        AbiReader abiReader = new AbiReader(abiPath);
-        List<AbiEntry> abiEntries = abiReader.read();
-        Generator.generate(abiEntries, outputDir);
-    }
-
-    private boolean isFileValid(String filePath) {
-        Path path = Path.of(filePath);
-        return Files.exists(path) && Files.isRegularFile(path) && Files.isReadable(path);
+        System.out.println("The client was generated in " + outputDir);
+        if (withSigner) {
+            System.out.print(SIGNER_INSTRUCTIONS);
+        }
     }
 
     @Override
@@ -92,17 +100,31 @@ public class Cli implements BLauncherCmd {
 
     @Override
     public void printLongDesc(StringBuilder out) {
-        out.append("Generates Ballerina connectors from Ethereum Smart Contract ABI.\n")
-                .append("This tool takes an ABI JSON file and generates a Ballerina connector.\n");
+        out.append("""
+                Generates a Ballerina client from the ABI of an Ethereum smart contract.
+
+                Usage:
+                  """);
+        printUsage(out);
+        out.append("""
+
+                Options:
+                  -a, --abi <file>                    ABI JSON file, or a build artifact with an 'abi' field
+                  -o, --output <directory>            Output directory (default: generated)
+                      --with-signer                   Generate LocalSigner, which signs with a private key
+                      --wide-integers <type>          Type of the integers that do not fit in an int:
+                                                      decimal (default) or string
+                  -h, --help                          Display this help
+                """);
     }
 
     @Override
     public void printUsage(StringBuilder out) {
-        out.append("bal web3 -a <path/to/abi.json> [-o <output-dir>]\n");
+        out.append("bal web3 -a <abi-file> [-o <directory>] [--with-signer] [--wide-integers decimal|string]\n");
     }
 
     @Override
-    public void setParentCmdParser(picocli.CommandLine parentCmdParser) {
-        // Not needed for now
+    public void setParentCmdParser(CommandLine parentCmdParser) {
+        // The parent parser is not needed.
     }
 }

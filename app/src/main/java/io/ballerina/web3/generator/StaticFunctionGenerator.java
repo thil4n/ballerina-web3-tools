@@ -18,295 +18,173 @@
 
 package io.ballerina.web3.generator;
 
-import io.ballerina.compiler.syntax.tree.FunctionDefinitionNode;
-import io.ballerina.compiler.syntax.tree.NodeParser;
+/**
+ * Generates the members of the client that do not depend on the contract.
+ */
+class StaticFunctionGenerator {
 
-import java.util.List;
-
-public class StaticFunctionGenerator {
-
-    /**
-     * Generates the function for initializing the Ethereum client.
-     * It takes API and address as input parameters and initializes the client.
-     * 
-     * @return The generated function definition for the initialization.
-     */
-    private static FunctionDefinitionNode generateInitFunction() {
-        String data = """
-                /// Initialize the Ethereum client.
-                public function init(string api, string address) returns error? {
-                    self.api = api;
-                    self.address = address;
-
-                    http:ClientConfiguration clientConfig = {
-                        httpVersion: http:HTTP_1_1
-                    };
-
-                    self.rpcClient = check new(self.api, clientConfig);
-                }
-                """;
-        return (FunctionDefinitionNode) NodeParser.parseObjectMember(data);
+    private StaticFunctionGenerator() {
     }
 
-    /**
-     * Generates the function to set the Ethereum contract address.
-     * It takes an address string as input and assigns it to the class instance.
-     * 
-     * @return The generated function definition for setting the contract address.
-     */
-    private static FunctionDefinitionNode generateSetContractAddressFunction() {
-        String data = """
-                /// Set the contract address.
-                public function setContractAddress(string address) {
-                    self.address = address;
+    static String generate(boolean wideIntegersAsString) {
+        return """
+                private final http:Client rpcClient;
+                private string address;
+                private string sender = "";
+                private Signer? signer = ();
+
+                # Initializes the client.
+                #
+                # + api - URL of the Ethereum JSON-RPC API
+                # + address - Address of the contract
+                # + clientConfig - Configuration of the HTTP client
+                # + return - An error if the initialization fails
+                public isolated function init(string api, string address,
+                        http:ClientConfiguration clientConfig = {httpVersion: http:HTTP_1_1}) returns error? {
+                    self.address = check normalizeAddress(address);
+                    self.rpcClient = check new (api, clientConfig);
                 }
-                """;
-        return (FunctionDefinitionNode) NodeParser.parseObjectMember(data);
-    }
 
-    /**
-     * Generates the function to set the sender address used for transactions.
-     * 
-     * @return The generated function definition for setting the sender.
-     */
-    private static FunctionDefinitionNode generateSetSenderFunction() {
-        String data = """
-                /// Set the sender address for transactions.
-                /// # Parameters
-                /// - `sender`: The Ethereum address to use as the sender.
-                public function setSender(string sender) {
-                    self.sender = sender;
+                # Changes the address of the contract.
+                #
+                # + address - Address of the contract
+                # + return - An error if the address is invalid
+                public isolated function setContractAddress(string address) returns error? {
+                    string normalized = check normalizeAddress(address);
+                    lock {
+                        self.address = normalized;
+                    }
                 }
-                """;
-        return (FunctionDefinitionNode) NodeParser.parseObjectMember(data);
-    }
 
-    /**
-     * Generates the function to get the list of Ethereum accounts available on the node.
-     * It performs a JSON-RPC call to retrieve the accounts.
-     * 
-     * @return The generated function definition for getting the list of accounts.
-     */
-    private static FunctionDefinitionNode generateGetAccountsFunction() {
-        String data = """
-                /// Get a list of Ethereum accounts available in the node.
-                /// # Returns
-                /// - `string[]`: List of accounts.
-                /// - `error`: Error if the request fails.
-                public function getAccounts() returns string[]|error {
-                    json requestBody = {
-                        "jsonrpc": "2.0",
-                        "method": "eth_accounts",
-                        "params": [],
-                        "id": 1
-                    };
-
-                    record{string[] result;} response = check self.rpcClient->post("/", requestBody);
-                    return response.result;
+                # Sets the account that sends transactions. The Ethereum node must manage the keys of this account.
+                # Use `setSigner` for other accounts.
+                #
+                # + sender - Address of the account
+                # + return - An error if the address is invalid
+                public isolated function setSender(string sender) returns error? {
+                    string normalized = check normalizeAddress(sender);
+                    lock {
+                        self.sender = normalized;
+                    }
                 }
-                """;
-        return (FunctionDefinitionNode) NodeParser.parseObjectMember(data);
-    }
 
-    /**
-     * Generates the function to get the balance of an Ethereum address.
-     * It takes an Ethereum address as input and returns the balance in Wei.
-     * 
-     * @param address The Ethereum address to get the balance for.
-     * @return The generated function definition for getting the balance.
-     */
-    private static FunctionDefinitionNode generateGetBalanceFunction() {
-        String data = """
-                /// Get the balance of an Ethereum address.
-                /// # Parameters
-                /// - `address`: The Ethereum address.
-                /// # Returns
-                /// - `int`: Balance in Wei.
-                /// - `error`: If the request fails.
-                public function getBalance(string address) returns int|error {
-                    json requestBody = {
-                        "jsonrpc": "2.0",
-                        "method": "eth_getBalance",
-                        "params": [address, "latest"],
-                        "id": 1
-                    };
-
-                    record { string result; } response = check self.rpcClient->post("/", requestBody);
-
-                    string sanitizedHex = response.result.substring(2);
-                    return check hexToDecimal(sanitizedHex);
+                # Sets the signer that signs transactions before they are sent to the Ethereum node.
+                #
+                # + signer - The signer
+                public isolated function setSigner(Signer signer) {
+                    lock {
+                        self.signer = signer;
+                    }
                 }
-                """;
-        return (FunctionDefinitionNode) NodeParser.parseObjectMember(data);
-    }
 
-    /**
-     * Generates the function to get the latest block number on the Ethereum blockchain.
-     * It makes a JSON-RPC call to retrieve the current block number.
-     * 
-     * @return The generated function definition for getting the block number.
-     */
-    private static FunctionDefinitionNode generateGetBlockNumberFunction() {
-        String data = """
-                /// Get the latest block number on the Ethereum blockchain.
-                /// # Returns
-                /// - `int`: The block number.
-                /// - `error`: Error if the request fails.
-                public function getBlockNumber() returns int|error {
-                    json requestBody = {
-                        "jsonrpc": "2.0",
-                        "method": "eth_blockNumber",
-                        "params": [],
-                        "id": 1
-                    };
-
-                    record { string result; } response = check self.rpcClient->post("/", requestBody);
-
-                    string sanitizedHex = response.result.substring(2);
-                    return check hexToDecimal(sanitizedHex);
+                # Returns the accounts that the Ethereum node manages.
+                #
+                # + return - Addresses of the accounts or an error
+                public isolated function getAccounts() returns string[]|error {
+                    json accounts = check callRpc(self.rpcClient, "eth_accounts");
+                    return accounts.cloneWithType();
                 }
-                """;
-        return (FunctionDefinitionNode) NodeParser.parseObjectMember(data);
-    }
 
-    /**
-     * Generates the function to get the number of transactions sent from an Ethereum address.
-     * It takes an address as input and returns the transaction count.
-     * 
-     * @param address The Ethereum address to get the transaction count for.
-     * @return The generated function definition for getting the transaction count.
-     */
-    private static FunctionDefinitionNode generateGetTransactionCountFunction() {
-        String data = """
-                /// Get the number of transactions sent from an address.
-                /// # Parameters
-                /// - `address`: The Ethereum address.
-                /// # Returns
-                /// - `int`: The number of transactions sent from the address.
-                /// - `error`: Error if the request fails.
-                public function getTransactionCount(string address) returns int|error {
-                    json requestBody = {
-                        "jsonrpc": "2.0",
-                        "method": "eth_getTransactionCount",
-                        "params": [address, "latest"],
-                        "id": 1
-                    };
-
-                    record { string result; } response = check self.rpcClient->post("/", requestBody);
-
-                    string sanitizedHex = response.result.substring(2);
-                    return check hexToDecimal(sanitizedHex);
+                # Returns the balance of an account.
+                #
+                # + address - Address of the account
+                # + return - Balance in Wei or an error
+                public isolated function getBalance(string address) returns decimal|error {
+                    return hexToDecimal(check callRpcForString(self.rpcClient, "eth_getBalance",
+                            [check normalizeAddress(address), "latest"]));
                 }
-                """;
-        return (FunctionDefinitionNode) NodeParser.parseObjectMember(data);
-    }
 
-    /**
-     * Converts a value in Wei to Ether.
-     * 
-     * @param weiAmount The amount in Wei to be converted.
-     * @return The equivalent value in Ether.
-     */
-    private static FunctionDefinitionNode generateWeiToEtherFunction() {
-        String data = """
-                 public function weiToEther(decimal weiAmount) returns decimal {
-                    decimal etherValue = weiAmount / 1e18;
-                    return etherValue;
+                # Returns the number of the latest block.
+                #
+                # + return - Block number or an error
+                public isolated function getBlockNumber() returns int|error {
+                    return callRpcForInt(self.rpcClient, "eth_blockNumber");
                 }
-                """;
-        return (FunctionDefinitionNode) NodeParser.parseObjectMember(data);
-    }
 
-    /**
-     * Converts a value in Ether to Wei.
-     * 
-     * @param etherValue The amount in Ether to be converted.
-     * @return The equivalent value in Wei.
-     */
-    private static FunctionDefinitionNode generateEthToWeiFunction() {
-        String data = """
-                public function ethToWei(decimal etherValue) returns decimal {
-                    decimal weiAmount = etherValue * 1e18;
-                    return weiAmount;
+                # Returns the number of transactions sent from an account.
+                #
+                # + address - Address of the account
+                # + return - Number of transactions or an error
+                public isolated function getTransactionCount(string address) returns int|error {
+                    return callRpcForInt(self.rpcClient, "eth_getTransactionCount",
+                            [check normalizeAddress(address), "latest"]);
                 }
-                            """;
-        return (FunctionDefinitionNode) NodeParser.parseObjectMember(data);
-    }
 
-    /**
-     * Generates the function to get the current gas price.
-     * 
-     * @return The generated function definition for getting the gas price.
-     */
-    private static FunctionDefinitionNode generateGetGasPriceFunction() {
-        String data = """
-                /// Get the current gas price in Wei.
-                /// # Returns
-                /// - `int`: The gas price in Wei.
-                /// - `error`: Error if the request fails.
-                public function getGasPrice() returns int|error {
-                    json requestBody = {
-                        "jsonrpc": "2.0",
-                        "method": "eth_gasPrice",
-                        "params": [],
-                        "id": 1
-                    };
-
-                    record { string result; } response = check self.rpcClient->post("/", requestBody);
-
-                    string sanitizedHex = response.result.substring(2);
-                    return check hexToDecimal(sanitizedHex);
+                # Returns the receipt of a transaction.
+                #
+                # + transactionHash - Hash of the transaction
+                # + return - The receipt, `()` if the transaction is not in a block yet, or an error
+                public isolated function getTransactionReceipt(string transactionHash) returns map<json>?|error {
+                    json receipt = check callRpc(self.rpcClient, "eth_getTransactionReceipt", [transactionHash]);
+                    return receipt.cloneWithType();
                 }
-                """;
-        return (FunctionDefinitionNode) NodeParser.parseObjectMember(data);
-    }
 
-    /**
-     * Generates the function to get the chain ID.
-     * 
-     * @return The generated function definition for getting the chain ID.
-     */
-    private static FunctionDefinitionNode generateGetChainIdFunction() {
-        String data = """
-                /// Get the chain ID of the connected network.
-                /// # Returns
-                /// - `int`: The chain ID.
-                /// - `error`: Error if the request fails.
-                public function getChainId() returns int|error {
-                    json requestBody = {
-                        "jsonrpc": "2.0",
-                        "method": "eth_chainId",
-                        "params": [],
-                        "id": 1
-                    };
-
-                    record { string result; } response = check self.rpcClient->post("/", requestBody);
-
-                    string sanitizedHex = response.result.substring(2);
-                    return check hexToDecimal(sanitizedHex);
+                # Returns the current gas price.
+                #
+                # + return - Gas price in Wei or an error
+                public isolated function getGasPrice() returns decimal|error {
+                    return hexToDecimal(check callRpcForString(self.rpcClient, "eth_gasPrice"));
                 }
-                """;
-        return (FunctionDefinitionNode) NodeParser.parseObjectMember(data);
-    }
 
-    /**
-     * Generates all the required functions and returns them as a list.
-     * 
-     * @return A list of function definitions.
-     */
-    public static List<FunctionDefinitionNode> generate() {
-        return List.of(
-                generateInitFunction(),
-                generateSetContractAddressFunction(),
-                generateSetSenderFunction(),
-                generateGetAccountsFunction(),
-                generateGetBalanceFunction(),
-                generateGetBlockNumberFunction(),
-                generateGetTransactionCountFunction(),
-                generateGetGasPriceFunction(),
-                generateGetChainIdFunction(),
-                generateWeiToEtherFunction(),
-                generateEthToWeiFunction()
-                );
+                # Returns the chain ID of the network.
+                #
+                # + return - Chain ID or an error
+                public isolated function getChainId() returns int|error {
+                    return callRpcForInt(self.rpcClient, "eth_chainId");
+                }
+
+                # Converts Wei to Ether.
+                #
+                # + weiAmount - Amount in Wei
+                # + return - Amount in Ether
+                public isolated function weiToEther(decimal weiAmount) returns decimal {
+                    return weiAmount / 1000000000000000000d;
+                }
+
+                # Converts Ether to Wei.
+                #
+                # + etherValue - Amount in Ether
+                # + return - Amount in Wei
+                public isolated function ethToWei(decimal etherValue) returns decimal {
+                    return etherValue * 1000000000000000000d;
+                }
+
+                private isolated function getAddress() returns string {
+                    lock {
+                        return self.address;
+                    }
+                }
+
+                private isolated function getSender() returns string {
+                    lock {
+                        return self.sender;
+                    }
+                }
+
+                private isolated function getSigner() returns Signer? {
+                    lock {
+                        return self.signer;
+                    }
+                }
+
+                private isolated function read(string selector, AbiParameter[] inputs, anydata[] values,
+                        AbiParameter[] outputs) returns map<anydata>|error {
+                    string data = selector + check encodeParameters(inputs, values);
+                    Signer? signer = self.getSigner();
+                    string caller = signer is () ? self.getSender() : signer.getAddress();
+                    string response = check callContract(self.rpcClient, caller, self.getAddress(), data);
+                    anydata[] results = check decodeParameters(outputs, response, %s);
+                    return map from int i in 0 ..< outputs.length()
+                        select [outputs[i].name, results[i]];
+                }
+
+                private isolated function send(string selector, AbiParameter[] inputs, anydata[] values,
+                        TransactionOptions options) returns string|error {
+                    string data = selector + check encodeParameters(inputs, values);
+                    return sendTransaction(self.rpcClient, self.getSigner(), self.getSender(), self.getAddress(), data,
+                            options);
+                }
+
+                """.formatted(wideIntegersAsString);
     }
 }

@@ -18,39 +18,25 @@
 
 package io.ballerina.web3.generator.utils;
 
-import java.nio.charset.StandardCharsets;
+import io.ballerina.web3.abi.AbiEntry;
 import org.bouncycastle.jcajce.provider.digest.Keccak;
 
-import io.ballerina.web3.abi.AbiEntry;
+import java.nio.charset.StandardCharsets;
+import java.util.HexFormat;
 
+/**
+ * Calculates the hashes that identify functions and events.
+ */
 public class CodeGeneratorUtils {
+
+    private CodeGeneratorUtils() {
+    }
+
     public static String hashKeccak256(String str) {
-        Keccak.Digest256 digest = new Keccak.Digest256();
-        byte[] hash = digest.digest(str.getBytes(StandardCharsets.UTF_8));
-        return bytesToHex(hash);
+        return HexFormat.of().formatHex(new Keccak.Digest256().digest(str.getBytes(StandardCharsets.UTF_8)));
     }
 
-    private static String bytesToHex(byte[] bytes) {
-        StringBuilder hexString = new StringBuilder();
-        for (byte b : bytes) {
-            hexString.append(String.format("%02x", b));
-        }
-        return hexString.toString();
-    }
-
-    public static String generateFunctionSelector(AbiEntry abi) {
-        StringBuilder sig = new StringBuilder(abi.getName()).append("(");
-
-        for (int i = 0; i < abi.getInputs().size(); i++) {
-            if (i > 0) {
-                sig.append(",");
-            }
-            sig.append(abi.getInputs().get(i).getType());
-        }
-
-        sig.append(")");
-
-        String hash = hashKeccak256(sig.toString());
-        return hash.substring(0, 8);
+    public static String generateFunctionSelector(AbiEntry function) {
+        return hashKeccak256(function.getSignature()).substring(0, 8);
     }
 }

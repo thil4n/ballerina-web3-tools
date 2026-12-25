@@ -18,12 +18,29 @@
 
 package io.ballerina.web3;
 
+import io.ballerina.cli.launcher.BLauncherException;
 import io.ballerina.web3.cli.Cli;
 import picocli.CommandLine;
 
+/**
+ * Runs the tool without the Ballerina CLI, which is useful during development.
+ */
 public class Main {
+
+    private Main() {
+    }
+
     public static void main(String[] args) {
-        int exitCode = new CommandLine(new Cli()).execute(args);
-        System.exit(exitCode);
+        Cli cli = new Cli();
+        try {
+            new CommandLine(cli).parseArgs(args);
+            cli.execute();
+        } catch (CommandLine.ParameterException e) {
+            System.err.println("error: " + e.getMessage());
+            System.exit(2);
+        } catch (BLauncherException e) {
+            e.getDetailedMessages().forEach(System.err::println);
+            System.exit(1);
+        }
     }
 }
